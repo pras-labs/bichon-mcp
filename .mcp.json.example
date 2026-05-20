@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "bichon-email": {
+      "command": ".venv/bin/python",
+      "args": ["-m", "bichon_mcp"],
+      "env": {
+        "BICHON_BASE_URL": "http://localhost:15630",
+        "BICHON_ACCESS_TOKEN": "<your-token-here>"
+      }
+    }
+  }
+}
