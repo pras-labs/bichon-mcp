@@ -60,8 +60,11 @@ class BichonClient:
         account_ids: list[int] | None = None,
         page: int = 1,
         page_size: int = 20,
+        **filters,
     ) -> dict:
-        filter_obj: dict = {}
+        # since/before are unix milliseconds, matching Envelope.date.
+        # filters: any other EmailSearchFilter field (subject, any_participant, tags, ...); None = unset.
+        filter_obj: dict = {k: v for k, v in filters.items() if v is not None}
         if text:
             filter_obj["text"] = text
         if sender:

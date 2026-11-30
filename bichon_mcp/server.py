@@ -31,14 +31,17 @@ def _get_client() -> BichonClient:
     return _client
 
 
-def _iso_to_ts(date_str: str | None) -> int | None:
+def _iso_to_ms(date_str: str | None, name: str, end_of_day: bool = False) -> int | None:
+    """ISO date -> unix ms (Bichon's date unit). end_of_day gives the last ms of that UTC day,
+    since Bichon's `before` bound is inclusive."""
     if not date_str:
         return None
     try:
         d = date.fromisoformat(date_str)
-        return int(datetime(d.year, d.month, d.day, tzinfo=timezone.utc).timestamp())
     except ValueError:
-        return None
+        raise ToolError(f"{name} must be an ISO date (YYYY-MM-DD)")
+    start = int(datetime(d.year, d.month, d.day, tzinfo=timezone.utc).timestamp()) * 1000
+    return start + 86_400_000 - 1 if end_of_day else start
 
 
 def _validate_id(value: int, name: str) -> None:
@@ -55,13 +58,17 @@ def _format_envelope(env: dict) -> dict:
     return {
         "id": env["id"],
         "account_id": env["account_id"],
+        "mailbox": env.get("mailbox_name"),
         "subject": env["subject"],
         "from": env["from"],
+        "from_name": env.get("from_name"),
         "to": env.get("to", []),
+        "cc": env.get("cc", []),
         "date": env["date"],
         "preview": env.get("preview", ""),
         "thread_id": env["thread_id"],
         "has_attachments": env.get("attachment_count", 0) > 0,
+        "tags": env.get("tags") or [],
     }
 
 
@@ -145,27 +152,55 @@ async def search_emails(
     account_id: int | None = None,
     mailbox_id: int | None = None,
     limit: int = 20,
+    subject: str | None = None,
+    to: str | None = None,
+    any_participant: str | None = None,
+    has_attachment: bool | None = None,
+    attachment_name: str | None = None,
+    tags: list[str] | None = None,
+    match_all: bool | None = None,
 ) -> list[dict]:
     """Search emails by full-text query, date range, sender, and/or mailbox folder.
-    Returns summaries only (no body). Use get_email for full content.
-    date_from/date_to accept ISO dates (YYYY-MM-DD). Max limit is 50.
+    Returns summaries only (no body). Use get_email for full content, get_thread for the conversation.
+    query may be "" when searching by other filters only.
+    date_from/date_to accept ISO dates (YYYY-MM-DD), both inclusive (UTC). Max limit is 50.
+    subject: words in the subject. to: recipient address.
+    any_participant: address appearing in from/to/cc/bcc (e.g. "all email with alice@x.com").
+    has_attachment: true/false. attachment_name: words in an attachment filename.
+    tags: match messages with any of these tags. match_all: false = any query word may match
+    (default: all words must match).
     Use list_accounts + list_mailboxes to find account_id and mailbox_id."""
     _validate_str(query, "query", 500)
-    _validate_str(sender, "sender", 254)
+    for value, name in ((sender, "sender"), (to, "to"), (any_participant, "any_participant")):
+        _validate_str(value, name, 254)
+    _validate_str(subject, "subject", 500)
+    _validate_str(attachment_name, "attachment_name", 255)
+    if tags is not None:
+        if len(tags) > 20:
+            raise ToolError("tags accepts at most 20 values")
+        for t in tags:
+            _validate_str(t, "tag", 100)
     if account_id is not None:
         _validate_id(account_id, "account_id")
     if mailbox_id is not None:
         _validate_id(mailbox_id, "mailbox_id")
-    limit = min(limit, 50)
+    limit = max(1, min(limit, 50))
     client = _get_client()
     result = await client.search_messages(
         text=query or None,
         sender=sender,
-        since=_iso_to_ts(date_from),
-        before=_iso_to_ts(date_to),
+        since=_iso_to_ms(date_from, "date_from"),
+        before=_iso_to_ms(date_to, "date_to", end_of_day=True),
         mailbox_ids=[mailbox_id] if mailbox_id is not None else None,
         account_ids=[account_id] if account_id is not None else None,
         page_size=limit,
+        subject=subject or None,
+        to=to or None,
+        any_participant=any_participant or None,
+        has_attachment=has_attachment,
+        attachment_name=attachment_name or None,
+        tags=tags or None,
+        match_all=match_all,
     )
     return [_format_envelope(e) for e in result.get("items", [])]
 
@@ -194,12 +229,29 @@ async def get_email(account_id: int, envelope_id: str) -> dict:
         body = body[:MAX_BODY_CHARS]
         truncated = True
 
+    attachments = [
+        {"filename": a.get("filename"), "type": a.get("file_type"), "size": a.get("size"), "inline": a.get("inline", False)}
+        for a in content.get("attachments") or []  # Bichon sends null when there are none
+    ]
     return {
         "account_id": account_id,
         "envelope_id": envelope_id,
         "body": body + ("\n\n[truncated]" if truncated else ""),
-        "attachment_count": len(content.get("attachments", [])),
+        "attachment_count": len(attachments),
+        "attachments": attachments,
     }
+
+
+@mcp.tool()
+async def get_thread(account_id: int, thread_id: str, limit: int = 50) -> list[dict]:
+    """List all messages in a conversation thread, as summaries (no body).
+    account_id and thread_id come from search_emails or list_threads results. Max limit is 100.
+    Use get_email on a message id to read its content.
+    Not available for Bichon view accounts; use search_emails there."""
+    _validate_id(account_id, "account_id")
+    limit = max(1, min(limit, 100))
+    result = await _get_client().get_thread_messages(account_id, thread_id, page_size=limit)
+    return [_format_envelope(e) for e in result.get("items", [])]
 
 
 @mcp.tool()
