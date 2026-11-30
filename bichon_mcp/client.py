@@ -1,6 +1,7 @@
 import os
 import re
 import httpx
+from mcp.server.mcpserver.exceptions import ToolError
 
 _UUID_RE = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$', re.IGNORECASE)
 _HEX32_RE = re.compile(r'^[0-9a-f]{32}$', re.IGNORECASE)
@@ -9,12 +10,12 @@ _REQUEST_TIMEOUT = float(os.environ.get("BICHON_REQUEST_TIMEOUT", "30"))
 
 def _validate_envelope_id(envelope_id: str) -> None:
     if not _UUID_RE.match(envelope_id):
-        raise ValueError(f"Invalid envelope_id format: must be a UUID")
+        raise ToolError(f"Invalid envelope_id format: must be a UUID")
 
 
 def _validate_thread_id(thread_id: str) -> None:
     if not _HEX32_RE.match(thread_id) and not _UUID_RE.match(thread_id):
-        raise ValueError(f"Invalid thread_id format")
+        raise ToolError(f"Invalid thread_id format")
 
 
 class BichonClient:
@@ -26,15 +27,21 @@ class BichonClient:
         )
 
     async def _post(self, path: str, json: dict) -> dict:
-        r = await self._client.post(path, json=json)
+        try:
+            r = await self._client.post(path, json=json)
+        except httpx.HTTPError as e:  # mcp 2.x hides non-ToolError messages from the model
+            raise ToolError(f"Bichon unreachable: {e!r}") from e
         if not r.is_success:
-            raise RuntimeError(f"Bichon API error {r.status_code}")
+            raise ToolError(f"Bichon API error {r.status_code}")
         return r.json()
 
     async def _get(self, path: str, params: dict | None = None) -> dict | list:
-        r = await self._client.get(path, params=params)
+        try:
+            r = await self._client.get(path, params=params)
+        except httpx.HTTPError as e:  # mcp 2.x hides non-ToolError messages from the model
+            raise ToolError(f"Bichon unreachable: {e!r}") from e
         if not r.is_success:
-            raise RuntimeError(f"Bichon API error {r.status_code}")
+            raise ToolError(f"Bichon API error {r.status_code}")
         return r.json()
 
     async def list_accounts(self) -> list[dict]:

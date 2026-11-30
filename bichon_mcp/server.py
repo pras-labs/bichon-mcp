@@ -5,7 +5,8 @@ from collections import Counter
 from datetime import date, datetime, timezone
 
 import html2text as _html2text
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
 from bichon_mcp.client import BichonClient
 
@@ -15,7 +16,7 @@ _stats_cache: dict[tuple, tuple[float, dict]] = {}
 
 _EMAIL_RE = re.compile(r'^[^@\s]{1,64}@[^@\s]{1,255}$')
 
-mcp = FastMCP("bichon-email")
+mcp = MCPServer("bichon-email")
 _client: BichonClient | None = None
 
 
@@ -25,7 +26,7 @@ def _get_client() -> BichonClient:
         base_url = os.environ.get("BICHON_BASE_URL", "http://localhost:15630")
         token = os.environ.get("BICHON_ACCESS_TOKEN", "")
         if not token:
-            raise RuntimeError("BICHON_ACCESS_TOKEN env var not set")
+            raise ToolError("BICHON_ACCESS_TOKEN env var not set")
         _client = BichonClient(base_url, token)
     return _client
 
@@ -42,12 +43,12 @@ def _iso_to_ts(date_str: str | None) -> int | None:
 
 def _validate_id(value: int, name: str) -> None:
     if value <= 0:
-        raise ValueError(f"{name} must be a positive integer")
+        raise ToolError(f"{name} must be a positive integer")
 
 
 def _validate_str(value: str | None, name: str, max_len: int) -> None:
     if value is not None and len(value) > max_len:
-        raise ValueError(f"{name} exceeds maximum length of {max_len}")
+        raise ToolError(f"{name} exceeds maximum length of {max_len}")
 
 
 def _format_envelope(env: dict) -> dict:
@@ -245,7 +246,7 @@ async def get_sender_summary(email_address: str) -> dict:
     """Aggregate stats for a sender: total count, date range, top subjects."""
     _validate_str(email_address, "email_address", 254)
     if not _EMAIL_RE.match(email_address):
-        raise ValueError("email_address must be a valid email address")
+        raise ToolError("email_address must be a valid email address")
     client = _get_client()
     result = await client.search_messages(sender=email_address, page_size=200)
     items = result.get("items", [])
