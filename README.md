@@ -161,20 +161,29 @@ Returns:
 Full-text search across archived emails. Returns summaries only — no body text.
 
 ```
-query*       string   Full-text search term (max 500 chars)
-date_from    string   ISO date YYYY-MM-DD (inclusive)
-date_to      string   ISO date YYYY-MM-DD (inclusive)
-sender       string   Filter by sender address (max 254 chars)
-account_id   integer  Scope to one account
-mailbox_id   integer  Scope to one mailbox folder
-limit        integer  Max results, default 20, max 50
+query*           string   Full-text search term (max 500 chars); "" to search by filters only
+date_from        string   ISO date YYYY-MM-DD (inclusive, UTC)
+date_to          string   ISO date YYYY-MM-DD (inclusive, UTC)
+sender           string   Filter by sender address (max 254 chars)
+to               string   Filter by recipient address
+any_participant  string   Address in from/to/cc/bcc
+subject          string   Words in the subject
+has_attachment   boolean  Only messages with (true) or without (false) attachments
+attachment_name  string   Words in an attachment filename
+tags             string[] Messages with any of these tags (max 20)
+match_all        boolean  false = any query word may match (default: all must)
+account_id       integer  Scope to one account
+mailbox_id       integer  Scope to one mailbox folder
+limit            integer  Max results, default 20, max 50
 
-Returns: [{id, account_id, subject, from, to, date, preview, thread_id, has_attachments}]
+Returns: [{id, account_id, mailbox, subject, from, from_name, to, cc, date, preview, thread_id, has_attachments, tags}]
+         date is unix ms
 ```
 
 **Example prompts:**
 - *"Search for emails about invoices from last month."*
 - *"Find emails from notifications@github.com in my INBOX."*
+- *"Show everything involving alice@example.com with a PDF attached."*
 
 ---
 
@@ -186,10 +195,26 @@ Fetch the full plain-text content of one email. HTML is stripped. Body is trunca
 account_id*   integer  From search_emails result
 envelope_id*  string   UUID from search_emails result
 
-Returns: {account_id, envelope_id, body, attachment_count}
+Returns: {account_id, envelope_id, body, attachment_count, attachments: [{filename, type, size, inline}]}
 ```
 
 **Example prompt:** *"Show me the full content of that invoice email."*
+
+---
+
+### `get_thread(account_id, thread_id, limit?)`
+
+List every message in a conversation thread, as summaries (same shape as `search_emails`). Not available for Bichon view accounts.
+
+```
+account_id*  integer  From search_emails / list_threads result
+thread_id*   string   From search_emails / list_threads result
+limit        integer  Max messages, default 50, max 100
+
+Returns: [{id, account_id, mailbox, subject, from, ..., thread_id, tags}]
+```
+
+**Example prompt:** *"Show me the whole conversation for that invoice."*
 
 ---
 
@@ -252,34 +277,8 @@ Claude:
 # Install in editable mode
 uv pip install -e .
 
-# Verify MCP tools are registered (no Bichon needed)
-python3 -c "
-import subprocess, json, os, threading, queue, time
-proc = subprocess.Popen(['.venv/bin/python', '-m', 'bichon_mcp'],
-    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-    env={**os.environ, 'BICHON_BASE_URL':'http://localhost:15630','BICHON_ACCESS_TOKEN':'test'},
-    text=True, bufsize=1)
-q = queue.Queue()
-threading.Thread(target=lambda: [q.put(l.strip()) for l in proc.stdout], daemon=True).start()
-for msg in [
-    {'jsonrpc':'2.0','id':1,'method':'initialize','params':{'protocolVersion':'2024-11-05','capabilities':{},'clientInfo':{'name':'t','version':'0'}}},
-    {'jsonrpc':'2.0','method':'notifications/initialized','params':{}},
-    {'jsonrpc':'2.0','id':2,'method':'tools/list','params':{}},
-]:
-    proc.stdin.write(json.dumps(msg)+'\n')
-proc.stdin.flush()
-deadline = time.time()+10
-while time.time()<deadline:
-    try:
-        line = q.get(timeout=1)
-        obj = json.loads(line)
-        if obj.get('id')==2:
-            print([t['name'] for t in obj['result']['tools']])
-            break
-    except: pass
-proc.terminate()
-"
-# Expected: ['list_accounts', 'list_mailboxes', 'get_mailbox_stats', 'search_emails', 'get_email', 'list_threads', 'get_sender_summary']
+# End-to-end smoke test over stdio against a stub Bichon API (no Bichon needed)
+.venv/bin/python tests/smoke.py
 ```
 
 ## License
